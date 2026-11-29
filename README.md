@@ -552,9 +552,7 @@ representations in the catalog; add a derivative test; regenerate the atlas
 and media, then run the test suite.
 
 The [CI & Release workflow](.github/workflows/ci.yml) runs lint, tests,
-native target builds, packaging and extracted-binary smoke tests. A version
-tag matching Cargo.toml triggers a release with all six packages and
-SHA-256 checksums only after the matrix succeeds.
+native target builds, packaging and extracted-binary smoke tests. A new manifest version on the main branch (or a matching version tag) triggers a release with all six packages and SHA-256 checksums only after the matrix succeeds. Existing releases are not replaced.
 
 ## Built with
 
