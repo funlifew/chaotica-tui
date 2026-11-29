@@ -42,6 +42,8 @@ Download the archive matching both your operating system and CPU from
 Release automation builds and tests each target natively and publishes only
 after the extracted executable passes its headless self-test.
 
+> If the latest release or an archive is not yet available, use the source build below. Download links become active after the verified release workflow publishes the assets.
+
 | Platform | Intel / AMD (x86_64) | ARM64 (aarch64) |
 | --- | --- | --- |
 | Linux (musl) | [tar.gz](https://github.com/funlifew/chaotica-tui/releases/latest/download/chaotica-tui-linux-x86_64.tar.gz) | [tar.gz](https://github.com/funlifew/chaotica-tui/releases/latest/download/chaotica-tui-linux-aarch64.tar.gz) |
@@ -552,7 +554,9 @@ representations in the catalog; add a derivative test; regenerate the atlas
 and media, then run the test suite.
 
 The [CI & Release workflow](.github/workflows/ci.yml) runs lint, tests,
-native target builds, packaging and extracted-binary smoke tests. A new manifest version on the main branch (or a matching version tag) triggers a release with all six packages and SHA-256 checksums only after the matrix succeeds. Existing releases are not replaced.
+native target builds, packaging and extracted-binary smoke tests. A new manifest version on the main branch (or a matching version tag) triggers
+a release with all six packages and SHA-256 checksums only after the matrix
+succeeds. Existing releases are not replaced.
 
 ## Built with
 
