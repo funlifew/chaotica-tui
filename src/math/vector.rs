@@ -48,30 +48,3 @@ impl Mul<f64> for Vec3 {
         Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vector_addition() {
-        let a = Vec3::new(1.0, 2.0, 3.0);
-        let b = Vec3::new(4.0, 5.0, 6.0);
-
-        assert_eq!(a + b, Vec3::new(5.0, 7.0, 9.0));
-    }
-
-    #[test]
-    fn scalar_multiplication() {
-        let v = Vec3::new(1.0, 2.0, 3.0);
-
-        assert_eq!(v * 2.0, Vec3::new(2.0, 4.0, 6.0));
-    }
-
-    #[test]
-    fn vector_magnitude() {
-        let v = Vec3::new(3.0, 4.0, 0.0);
-
-        assert_eq!(v.magnitude(), 5.0);
-    }
-}

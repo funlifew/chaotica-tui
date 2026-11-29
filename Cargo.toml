@@ -1,8 +1,8 @@
 [package]
 name = "chaotica-tui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "An interactive chaos theory simulator for the terminal"
+description = "An interactive terminal studio for exploring chaotic dynamical systems"
 repository = "https://github.com/funlifew/chaotica-tui"
 license = "MIT"
 keywords = ["chaos", "physics", "simulation", "tui"]
@@ -16,3 +16,4 @@ crossterm = "0.28.1"
 opt-level = 3
 lto = true
 codegen-units = 1
+strip = "symbols"

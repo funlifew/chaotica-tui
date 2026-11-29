@@ -1,10 +1,14 @@
-mod app;
-mod math;
-mod physics;
-mod render;
+mod cli;
 mod terminal;
-mod ui;
 
-fn main() -> std::io::Result<()> {
-    terminal::run()
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match cli::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("chaotica-tui: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
