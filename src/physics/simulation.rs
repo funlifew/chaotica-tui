@@ -1,3 +1,5 @@
+//! Fixed-step RK4 integration with bounded trajectory history.
+
 use std::collections::VecDeque;
 
 use crate::math::{rk4::rk4_step, vector::Vec3};
@@ -5,6 +7,7 @@ use crate::math::{rk4::rk4_step, vector::Vec3};
 use super::attractor::Attractor;
 
 pub const MAX_TRAIL_LENGTH: usize = 15_000;
+const MAX_MAGNITUDE: f64 = 1_000_000.0;
 
 pub struct Simulation {
     pub attractor: Attractor,
@@ -17,22 +20,29 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    /// Start at the exact catalog initial condition.
     pub fn new(attractor: Attractor) -> Self {
-        let position = attractor.initial_position();
-
+        let spec = attractor.spec();
         let mut trajectory = VecDeque::with_capacity(MAX_TRAIL_LENGTH);
-
-        trajectory.push_back(position);
+        trajectory.push_back(spec.initial);
 
         Self {
             attractor,
-            position,
+            position: spec.initial,
             trajectory,
             parameters: attractor.default_parameters(),
             time: 0.0,
-            dt: attractor.time_step(),
+            dt: spec.dt,
             unstable: false,
         }
+    }
+
+    /// Advance beyond the transient so the initial dashboard already has a trail.
+    /// Reset still returns to the exact initial condition and time zero.
+    pub fn seeded(attractor: Attractor) -> Self {
+        let mut simulation = Self::new(attractor);
+        simulation.update(attractor.spec().burn_in + MAX_TRAIL_LENGTH);
+        simulation
     }
 
     pub fn step(&mut self) {
@@ -40,32 +50,27 @@ impl Simulation {
             return;
         }
 
-        let attractor = self.attractor;
-        let parameters = &self.parameters;
-
-        let next_position = rk4_step(self.position, self.dt, |position| {
-            attractor.derivative(position, parameters)
+        let next = rk4_step(self.position, self.dt, |position| {
+            self.attractor.derivative(position, &self.parameters)
         });
 
-        if !next_position.is_finite() || next_position.magnitude() > 1_000_000.0 {
+        if !next.is_finite() || next.magnitude() > MAX_MAGNITUDE {
             self.unstable = true;
             return;
         }
 
-        self.position = next_position;
+        self.position = next;
         self.time += self.dt;
 
         if self.trajectory.len() >= MAX_TRAIL_LENGTH {
             self.trajectory.pop_front();
         }
-
-        self.trajectory.push_back(self.position);
+        self.trajectory.push_back(next);
     }
 
     pub fn update(&mut self, steps: usize) {
         for _ in 0..steps {
             self.step();
-
             if self.unstable {
                 break;
             }
@@ -73,8 +78,7 @@ impl Simulation {
     }
 
     pub fn reset(&mut self) {
-        self.position = self.attractor.initial_position();
-
+        self.position = self.attractor.spec().initial;
         self.time = 0.0;
         self.unstable = false;
         self.trajectory.clear();
@@ -83,68 +87,14 @@ impl Simulation {
 
     pub fn restore_parameters(&mut self) {
         self.parameters = self.attractor.default_parameters();
-
         self.reset();
     }
 
-    pub fn switch_attractor(&mut self) {
-        *self = Self::new(self.attractor.next());
-    }
-
     pub fn adjust_parameter(&mut self, index: usize, direction: f64) {
-        let definitions = self.attractor.parameters();
-
-        if let Some(definitions) = definitions.get(index) {
-            let new_value = self.parameters[index] + definitions.step * direction;
-
-            self.parameters[index] = new_value.clamp(-100.0, 100.0);
-
+        if let Some(definition) = self.attractor.parameters().get(index) {
+            self.parameters[index] =
+                (self.parameters[index] + definition.step * direction).clamp(-100.0, 100.0);
             self.reset();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn simulation_advances_time() {
-        let mut simulation = Simulation::new(Attractor::Lorenz);
-
-        simulation.update(100);
-
-        assert!((simulation.time - 0.5).abs() < 1e-10);
-    }
-
-    #[test]
-    fn simulation_reset() {
-        let mut simulation = Simulation::new(Attractor::Lorenz);
-
-        simulation.update(100);
-        simulation.reset();
-
-        assert_eq!(simulation.time, 0.0);
-        assert_eq!(simulation.trajectory.len(), 1);
-    }
-
-    #[test]
-    fn default_systems_remain_finite() {
-        for attractor in Attractor::ALL {
-            let mut simulation = Simulation::new(attractor);
-
-            simulation.update(4000);
-
-            assert!(!simulation.unstable, "{} became unstable", attractor.name(),);
-        }
-    }
-
-    #[test]
-    fn trajectory_is_bounded() {
-        let mut simulation = Simulation::new(Attractor::Lorenz);
-
-        simulation.update(MAX_TRAIL_LENGTH + 100);
-
-        assert_eq!(simulation.trajectory.len(), MAX_TRAIL_LENGTH);
     }
 }

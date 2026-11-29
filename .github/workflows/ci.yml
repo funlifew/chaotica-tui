@@ -1,0 +1,200 @@
+name: CI & Release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: Format, lint, tests & docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - name: Check generated math and media links
+        run: python3 scripts/update_catalog.py --check
+
+  build:
+    name: Test & package (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            asset: linux-x86_64
+            extension: tar.gz
+          - label: Linux ARM64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: linux-aarch64
+            extension: tar.gz
+          - label: Windows x86_64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            asset: windows-x86_64
+            extension: zip
+          - label: Windows ARM64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: windows-aarch64
+            extension: zip
+          - label: macOS Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: macos-x86_64
+            extension: tar.gz
+          - label: macOS Apple Silicon
+            runner: macos-15
+            target: aarch64-apple-darwin
+            asset: macos-aarch64
+            extension: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust target
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - name: Install musl tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Run native tests
+        run: cargo +stable test --locked --target ${{ matrix.target }}
+      - name: Compile optimized binary
+        run: cargo +stable build --locked --release --target ${{ matrix.target }}
+      - name: Package and smoke-test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/stage dist/verify
+          install -m 755 "target/${{ matrix.target }}/release/chaotica-tui" dist/stage/chaotica-tui
+          cp LICENSE docs/QUICKSTART.md dist/stage/
+          archive="dist/chaotica-tui-${{ matrix.asset }}.tar.gz"
+          tar -czf "$archive" -C dist/stage chaotica-tui LICENSE QUICKSTART.md
+          tar -xzf "$archive" -C dist/verify
+          dist/verify/chaotica-tui --version
+          dist/verify/chaotica-tui --self-test
+          python3 scripts/smoke_terminal.py dist/verify/chaotica-tui
+      - name: Package and smoke-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist/stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/chaotica-tui.exe" dist/stage/
+          Copy-Item LICENSE, docs/QUICKSTART.md dist/stage/
+          $archive = "dist/chaotica-tui-${{ matrix.asset }}.zip"
+          Compress-Archive -Path dist/stage/* -DestinationPath $archive
+          Expand-Archive -Path $archive -DestinationPath dist/verify
+          & ./dist/verify/chaotica-tui.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Version smoke test failed' }
+          & ./dist/verify/chaotica-tui.exe --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Simulation smoke test failed' }
+      - name: Upload verified package
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.asset }}
+          path: dist/chaotica-tui-${{ matrix.asset }}.${{ matrix.extension }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish verified release
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+    needs: [quality, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: release-chaotica
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          tag="v$version"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "$tag"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; leaving it unchanged."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)"
+            echo "tag_exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Check archive set and generate SHA-256 checksums
+        if: steps.version.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          for name in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64; do
+            test -s "chaotica-tui-$name.tar.gz"
+          done
+          for name in windows-x86_64 windows-aarch64; do
+            test -s "chaotica-tui-$name.zip"
+          done
+          sha256sum chaotica-tui-*.tar.gz chaotica-tui-*.zip > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish GitHub release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          TAG_EXISTS: ${{ steps.version.outputs.tag_exists }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--target "$(git rev-parse HEAD)")
+          if [[ "$TAG_EXISTS" == true ]]; then
+            args=(--verify-tag)
+          fi
+          gh release create "$RELEASE_TAG" dist/chaotica-tui-*.tar.gz dist/chaotica-tui-*.zip dist/SHA256SUMS \
+            "${args[@]}" --latest --title "Chaotica $RELEASE_TAG" --generate-notes \
+            --notes "Six native release packages. Every extracted executable passed the headless simulation and dashboard self-test. Linux archives use musl; SHA256SUMS is included. See CHANGELOG.md and the README for details."
